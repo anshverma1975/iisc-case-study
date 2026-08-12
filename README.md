@@ -5,7 +5,7 @@ Made for IISc - Ekstep Foundation's Case study
 here are the usernames and passwords you might use for checking the webapp
 
 1. Super admin
-   - username : admin
+   - username : ansh
    - password: admin123
 
 2. Researcher
