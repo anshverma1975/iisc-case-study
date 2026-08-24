@@ -18,4 +18,4 @@ here are the usernames and passwords you might use for checking the webapp
   
 > You can make more of Researcher and Lab staff profiles if you want.
 >
-> <img src="https://api.visitorbadge.io/api/VisitorHit?user=anshverma1975&repo=iisc-case-study&label=VIEWS&countColor=7c3aed&labelColor=1e1b4b" alt="Views" />
+<img src="https://api.visitorbadge.io/api/VisitorHit?user=anshverma1975&repo=iisc-case-study&label=VIEWS&countColor=7c3aed&labelColor=1e1b4b" alt="Views" />
