@@ -171,6 +171,11 @@ def update_session(log_id):
     if log is None:
         return api_error("Session log not found.", 404)
     data = request.get_json(silent=True)
+    if isinstance(data, dict) and "school" in data:
+        school = data["school"]
+        if current_user.role != "superadmin" or school not in Config.SCHOOLS:
+            return api_error("Choose a valid school.")
+        log.school = school
     if isinstance(data, dict) and "date" in data:
         value = _date_value(data["date"])
         if value is None:

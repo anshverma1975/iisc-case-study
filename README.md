@@ -8,7 +8,7 @@ EduTracker helps the IISc–Ekstep Foundation case study team plan school sessio
 - Frontend foundation: Vue 3, Vite, and Axios
 - Database: SQLite by default; PostgreSQL can be selected with `DATABASE_URL`
 
-The project is being adapted to the placement activity requirements. The JSON API supports Flask-Security tokens, role-aware account management, session logs, and schedule proposals. The existing Jinja pages remain available.
+The Vue interface supports sign-in, registration, session log management, schedule proposals, and superadmin account management. It uses the JSON API with Flask-Security tokens. The existing Jinja pages remain available during the transition.
 
 ## Prerequisites
 
@@ -72,6 +72,7 @@ Returns a basic service status for frontend connectivity checks. API responses u
 - `POST /api/auth/logout` — rotate the account token identifier, invalidating its existing tokens.
 
 Send the token in the `Authentication-Token` request header on protected routes. Flask-Security signs the token and expires it after eight hours. An administrator password reset, account deactivation, or logout invalidates outstanding tokens.
+The Vue app keeps the token in the current browser tab's session storage and attaches it to API requests automatically.
 
 ```http
 Authentication-Token: <access_token>
