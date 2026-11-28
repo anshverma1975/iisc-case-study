@@ -2,6 +2,8 @@
 venv/
 env/
 .venv/
+node_modules/
+frontend/dist/
 
 # Python
 __pycache__/
@@ -10,6 +12,9 @@ __pycache__/
 
 # Uploaded files (may contain sensitive data)
 static/uploads/
+edutracker.db
+*.sqlite3
+instance/
 
 # Environment variables
 .env

@@ -22,6 +22,7 @@ from werkzeug.utils import secure_filename
 
 from config import Config
 from models import db, User, SessionLog, SessionPhoto, Schedule
+from api import api_bp
 
 migrate = Migrate()
 login_manager = LoginManager()
@@ -41,6 +42,7 @@ def create_app():
     db.init_app(app)
     migrate.init_app(app, db)
     login_manager.init_app(app)
+    app.register_blueprint(api_bp, url_prefix="/api")
 
     def generate_csrf_token():
         if "csrf_token" not in session:
@@ -64,17 +66,18 @@ def load_user(user_id):
 
 
 def seed_superadmin():
-    """Create a default superadmin account if one doesn't already exist."""
+    """Create the first superadmin when an explicit bootstrap password is set."""
     existing = User.query.filter_by(role="superadmin").first()
-    if existing:
+    password = os.environ.get("BOOTSTRAP_ADMIN_PASSWORD")
+    if existing or not password:
         return
     admin = User(
-        username="ansh",
-        email="ansh@edutracker.com",
-        name="Ansh",
+        username=os.environ.get("BOOTSTRAP_ADMIN_USERNAME", "admin"),
+        email=os.environ.get("BOOTSTRAP_ADMIN_EMAIL", "admin@localhost"),
+        name=os.environ.get("BOOTSTRAP_ADMIN_NAME", "Administrator"),
         role="superadmin",
     )
-    admin.set_password("admin123")
+    admin.set_password(password)
     db.session.add(admin)
     db.session.commit()
 
