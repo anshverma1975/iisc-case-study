@@ -3,7 +3,6 @@ import io
 import csv
 import uuid
 import secrets
-from sqlalchemy import inspect, text
 from datetime import date, datetime, timedelta
 from functools import wraps
 import base64
@@ -12,7 +11,7 @@ from flask import (
     Flask, render_template, redirect, url_for, request, flash, session, Response
 )
 from flask_migrate import Migrate
-from flask_security import SQLAlchemyUserDatastore, Security
+from flask_security import Security, SQLAlchemyUserDatastore
 from flask_login import (
     login_user,
     logout_user,
@@ -22,12 +21,19 @@ from flask_login import (
 from werkzeug.utils import secure_filename
 
 from config import Config
-from models import db, Role, User, SessionLog, SessionPhoto, Schedule
-from api import api_bp
-from api.common import ensure_security_role, normalized_email
+from models import db, User, SessionLog, SessionPhoto, Schedule
+from database import upgrade_database
+from api import api
 
 migrate = Migrate()
 security = Security()
+
+class UserDatastore(SQLAlchemyUserDatastore):
+    """Roles live in the users.role column, so there is no role table to join."""
+
+    def find_user(self, case_insensitive=False, **kwargs):
+        return User.query.filter_by(**kwargs).first()
+
 
 ALLOWED_IMAGE_EXT = {"png", "jpg", "jpeg", "gif", "webp"}
 
@@ -42,8 +48,16 @@ def create_app():
 
     db.init_app(app)
     migrate.init_app(app, db)
-    security.init_app(app, SQLAlchemyUserDatastore(db, User, Role))
-    app.register_blueprint(api_bp, url_prefix="/api")
+    # register_blueprint=False keeps this app's own /login and /logout pages.
+    security.init_app(
+        app, UserDatastore(db, User, None), register_blueprint=False
+    )
+    # JSON instead of an HTML redirect when an API token is missing or wrong.
+    security.unauthn_handler(
+        lambda mechanisms, headers=None: ({"error": "A valid token is required."}, 401)
+    )
+    app.login_manager.login_view = "login"
+    app.login_manager.login_message = "Please log in to access this page."
 
     def generate_csrf_token():
         if "csrf_token" not in session:
@@ -53,68 +67,29 @@ def create_app():
     app.jinja_env.globals["csrf_token"] = generate_csrf_token
 
     register_routes(app)
-
-    @app.after_request
-    def add_security_headers(response):
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        return response
+    app.register_blueprint(api)
 
     with app.app_context():
         db.create_all()
-        ensure_security_schema()
-        sync_security_roles()
+        upgrade_database()
         seed_superadmin()
 
     return app
 
 
 def seed_superadmin():
-    """Create the first superadmin when an explicit bootstrap password is set."""
+    """Create a default superadmin account if one doesn't already exist."""
     existing = User.query.filter_by(role="superadmin").first()
-    password = os.environ.get("BOOTSTRAP_ADMIN_PASSWORD")
-    if existing or not password:
+    if existing:
         return
     admin = User(
-        username=os.environ.get("BOOTSTRAP_ADMIN_USERNAME", "admin"),
-        email=os.environ.get("BOOTSTRAP_ADMIN_EMAIL", "admin@localhost"),
-        name=os.environ.get("BOOTSTRAP_ADMIN_NAME", "Administrator"),
+        username="ansh",
+        email="ansh@edutracker.com",
+        name="Ansh",
         role="superadmin",
     )
-    admin.set_password(password)
-    ensure_security_role(admin)
+    admin.set_password("admin123")
     db.session.add(admin)
-    db.session.commit()
-
-
-def ensure_security_schema():
-    """Upgrade the pre-existing SQLite/PostgreSQL users table in place."""
-    columns = {column["name"] for column in inspect(db.engine).get_columns("users")}
-    with db.engine.begin() as connection:
-        if "active" not in columns:
-            connection.exec_driver_sql(
-                "ALTER TABLE users ADD COLUMN active BOOLEAN NOT NULL DEFAULT TRUE"
-            )
-        if "fs_uniquifier" not in columns:
-            connection.exec_driver_sql("ALTER TABLE users ADD COLUMN fs_uniquifier VARCHAR(64)")
-        rows = connection.execute(
-            text("SELECT id FROM users WHERE fs_uniquifier IS NULL")
-        ).all()
-        for row in rows:
-            connection.execute(
-                text("UPDATE users SET fs_uniquifier = :value WHERE id = :user_id"),
-                {"value": uuid.uuid4().hex, "user_id": row.id},
-            )
-        connection.exec_driver_sql(
-            "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_fs_uniquifier ON users (fs_uniquifier)"
-        )
-
-
-def sync_security_roles():
-    """Backfill Flask-Security roles for users created before the API migration."""
-    for user in User.query.all():
-        ensure_security_role(user)
     db.session.commit()
 
 
@@ -302,38 +277,28 @@ def register_routes(app):
             return redirect(url_for("dashboard"))
 
         if request.method == "POST":
-            if not check_csrf():
-                flash("Invalid or expired form submission. Please try again.", "danger")
-                return redirect(url_for("login"))
             username = request.form.get("username", "").strip()
             password = request.form.get("password", "")
 
             user = User.query.filter_by(username=username).first()
-            if user is None or not user.active or not user.check_password(password):
+            if user is None or not user.check_password(password):
                 flash("Invalid username or password.", "danger")
                 return redirect(url_for("login"))
 
-            db.session.commit()
             login_user(user)
             return redirect(url_for("dashboard"))
 
         return render_template("login.html")
 
-    @app.route("/logout", methods=["POST"])
+    @app.route("/logout")
     @login_required
     def logout():
-        if not check_csrf():
-            flash("Invalid or expired form submission. Please try again.", "danger")
-            return redirect(url_for("dashboard"))
         logout_user()
         return redirect(url_for("landing"))
 
     @app.route("/register/researcher", methods=["GET", "POST"])
     def register_researcher():
         if request.method == "POST":
-            if not check_csrf():
-                flash("Invalid or expired form submission. Please try again.", "danger")
-                return redirect(url_for("register_researcher"))
             error = validate_registration(request.form, staff=False)
             if error:
                 flash(error, "danger")
@@ -341,12 +306,11 @@ def register_routes(app):
 
             user = User(
                 username=request.form["username"].strip(),
-                email=normalized_email(request.form["email"].strip()),
+                email=request.form["email"].strip(),
                 name=request.form["name"].strip(),
                 role="researcher",
             )
             user.set_password(request.form["password"])
-            ensure_security_role(user)
             db.session.add(user)
             db.session.commit()
             flash("Registration successful. Please log in.", "success")
@@ -357,9 +321,6 @@ def register_routes(app):
     @app.route("/register/staff", methods=["GET", "POST"])
     def register_staff():
         if request.method == "POST":
-            if not check_csrf():
-                flash("Invalid or expired form submission. Please try again.", "danger")
-                return redirect(url_for("register_staff"))
             error = validate_registration(request.form, staff=True)
             if error:
                 flash(error, "danger")
@@ -367,13 +328,12 @@ def register_routes(app):
 
             user = User(
                 username=request.form["username"].strip(),
-                email=normalized_email(request.form["email"].strip()),
+                email=request.form["email"].strip(),
                 name=request.form["name"].strip(),
                 role="staff",
                 school=request.form["school"],
             )
             user.set_password(request.form["password"])
-            ensure_security_role(user)
             db.session.add(user)
             db.session.commit()
             flash("Registration successful. Please log in.", "success")
@@ -1323,13 +1283,12 @@ def register_routes(app):
 
         user = User(
             username=request.form["username"].strip(),
-            email=normalized_email(request.form["email"].strip()),
+            email=request.form["email"].strip(),
             name=request.form["name"].strip(),
             role=role,
             school=request.form.get("school") if role == "staff" else None,
         )
         user.set_password(request.form["password"])
-        ensure_security_role(user)
         db.session.add(user)
         db.session.commit()
         flash("User created successfully.", "success")
@@ -1413,14 +1372,6 @@ def validate_registration(form, staff):
 
     if not username or not email or not name or not password:
         return "All fields are required."
-    email = normalized_email(email)
-    if not email:
-        return "Please provide a valid email address."
-    if len(username) < 3 or len(username) > 80 or len(name) > 120 or len(email) > 120:
-        return "Username must be 3–80 characters; name and email must be at most 120 characters."
-
-    if len(password) < 10:
-        return "Password must be at least 10 characters long."
 
     if confirm and password != confirm:
         return "Passwords do not match."
@@ -1440,4 +1391,4 @@ def validate_registration(form, staff):
 app = create_app()
 
 if __name__ == "__main__":
-    app.run(debug=os.environ.get("FLASK_DEBUG", "0") == "1")
+    app.run(debug=True)

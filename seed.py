@@ -14,35 +14,26 @@ import os
 from datetime import date, datetime, timedelta
 from app import create_app
 from models import db, User, Schedule, SessionLog
-from api.common import ensure_security_role
 
 app = create_app()
 
 
 def seed():
-    admin_password = os.environ.get("BOOTSTRAP_ADMIN_PASSWORD")
-    staff_password = os.environ.get("DEMO_STAFF_PASSWORD")
-    if not admin_password or not staff_password:
-        raise SystemExit(
-            "Set BOOTSTRAP_ADMIN_PASSWORD and DEMO_STAFF_PASSWORD before seeding demo users."
-        )
-
     with app.app_context():
         db.create_all()
 
         admin = User.query.filter_by(role="superadmin").first()
         if not admin:
             admin = User(
-                username=os.environ.get("BOOTSTRAP_ADMIN_USERNAME", "admin"),
-                email=os.environ.get("BOOTSTRAP_ADMIN_EMAIL", "admin@localhost"),
-                name=os.environ.get("BOOTSTRAP_ADMIN_NAME", "Administrator"),
+                username="ansh",
+                email="ansh@edutracker.com",
+                name="Ansh Verma",
                 role="superadmin",
             )
-            admin.set_password(admin_password)
-            ensure_security_role(admin)
+            admin.set_password("admin123")
             db.session.add(admin)
             db.session.flush()
-            print("✅ Superadmin created")
+            print("✅ Superadmin created (ansh / admin123)")
 
         schools = ["A", "B", "C"]
         staff_users = {}
@@ -56,13 +47,12 @@ def seed():
                     role="staff",
                     school=school,
                 )
-                user.set_password(staff_password)
-                ensure_security_role(user)
+                user.set_password("test123")
                 db.session.add(user)
                 db.session.flush()
             staff_users[school] = user
         db.session.commit()
-        print("✅ Staff users created (staff_A, staff_B, staff_C)")
+        print("✅ Staff users created (staff_A / staff_B / staff_C, password: test123)")
 
         today = date.today()
 
@@ -132,10 +122,10 @@ def seed():
         db.session.commit()
         print("✅ Session logs seeded")
 
-        print("\n🎬 Demo data ready! Use the admin username and passwords you configured:")
-        print(f"   Superadmin  →  {os.environ.get('BOOTSTRAP_ADMIN_USERNAME', 'admin')}")
+        print("\n🎬 Demo data ready! Use these logins:")
+        print("   Superadmin  →  ansh / admin123")
         for sch in schools:
-            print(f"   Staff {sch}     →  staff_{sch}")
+            print(f"   Staff {sch}     →  staff_{sch} / test123")
         print("\nYou can now record your video.")
 
 
