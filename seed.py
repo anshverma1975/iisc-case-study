@@ -14,6 +14,7 @@ import os
 from datetime import date, datetime, timedelta
 from app import create_app
 from models import db, User, Schedule, SessionLog
+from api.common import ensure_security_role
 
 app = create_app()
 
@@ -38,6 +39,7 @@ def seed():
                 role="superadmin",
             )
             admin.set_password(admin_password)
+            ensure_security_role(admin)
             db.session.add(admin)
             db.session.flush()
             print("✅ Superadmin created")
@@ -55,6 +57,7 @@ def seed():
                     school=school,
                 )
                 user.set_password(staff_password)
+                ensure_security_role(user)
                 db.session.add(user)
                 db.session.flush()
             staff_users[school] = user

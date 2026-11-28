@@ -3,6 +3,7 @@ import io
 import csv
 import uuid
 import secrets
+from sqlalchemy import inspect, text
 from datetime import date, datetime, timedelta
 from functools import wraps
 import base64
@@ -11,8 +12,8 @@ from flask import (
     Flask, render_template, redirect, url_for, request, flash, session, Response
 )
 from flask_migrate import Migrate
+from flask_security import SQLAlchemyUserDatastore, Security
 from flask_login import (
-    LoginManager,
     login_user,
     logout_user,
     login_required,
@@ -21,12 +22,12 @@ from flask_login import (
 from werkzeug.utils import secure_filename
 
 from config import Config
-from models import db, User, SessionLog, SessionPhoto, Schedule
+from models import db, Role, User, SessionLog, SessionPhoto, Schedule
 from api import api_bp
+from api.common import ensure_security_role
 
 migrate = Migrate()
-login_manager = LoginManager()
-login_manager.login_view = "login"
+security = Security()
 
 ALLOWED_IMAGE_EXT = {"png", "jpg", "jpeg", "gif", "webp"}
 
@@ -41,7 +42,7 @@ def create_app():
 
     db.init_app(app)
     migrate.init_app(app, db)
-    login_manager.init_app(app)
+    security.init_app(app, SQLAlchemyUserDatastore(db, User, Role))
     app.register_blueprint(api_bp, url_prefix="/api")
 
     def generate_csrf_token():
@@ -55,14 +56,11 @@ def create_app():
 
     with app.app_context():
         db.create_all()
+        ensure_security_schema()
+        sync_security_roles()
         seed_superadmin()
 
     return app
-
-
-@login_manager.user_loader
-def load_user(user_id):
-    return User.query.get(int(user_id))
 
 
 def seed_superadmin():
@@ -78,7 +76,38 @@ def seed_superadmin():
         role="superadmin",
     )
     admin.set_password(password)
+    ensure_security_role(admin)
     db.session.add(admin)
+    db.session.commit()
+
+
+def ensure_security_schema():
+    """Upgrade the pre-existing SQLite/PostgreSQL users table in place."""
+    columns = {column["name"] for column in inspect(db.engine).get_columns("users")}
+    with db.engine.begin() as connection:
+        if "active" not in columns:
+            connection.exec_driver_sql(
+                "ALTER TABLE users ADD COLUMN active BOOLEAN NOT NULL DEFAULT TRUE"
+            )
+        if "fs_uniquifier" not in columns:
+            connection.exec_driver_sql("ALTER TABLE users ADD COLUMN fs_uniquifier VARCHAR(64)")
+        rows = connection.execute(
+            text("SELECT id FROM users WHERE fs_uniquifier IS NULL")
+        ).all()
+        for row in rows:
+            connection.execute(
+                text("UPDATE users SET fs_uniquifier = :value WHERE id = :user_id"),
+                {"value": uuid.uuid4().hex, "user_id": row.id},
+            )
+        connection.exec_driver_sql(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_fs_uniquifier ON users (fs_uniquifier)"
+        )
+
+
+def sync_security_roles():
+    """Backfill Flask-Security roles for users created before the API migration."""
+    for user in User.query.all():
+        ensure_security_role(user)
     db.session.commit()
 
 
@@ -270,10 +299,11 @@ def register_routes(app):
             password = request.form.get("password", "")
 
             user = User.query.filter_by(username=username).first()
-            if user is None or not user.check_password(password):
+            if user is None or not user.active or not user.check_password(password):
                 flash("Invalid username or password.", "danger")
                 return redirect(url_for("login"))
 
+            db.session.commit()
             login_user(user)
             return redirect(url_for("dashboard"))
 
@@ -300,6 +330,7 @@ def register_routes(app):
                 role="researcher",
             )
             user.set_password(request.form["password"])
+            ensure_security_role(user)
             db.session.add(user)
             db.session.commit()
             flash("Registration successful. Please log in.", "success")
@@ -323,6 +354,7 @@ def register_routes(app):
                 school=request.form["school"],
             )
             user.set_password(request.form["password"])
+            ensure_security_role(user)
             db.session.add(user)
             db.session.commit()
             flash("Registration successful. Please log in.", "success")
@@ -1278,6 +1310,7 @@ def register_routes(app):
             school=request.form.get("school") if role == "staff" else None,
         )
         user.set_password(request.form["password"])
+        ensure_security_role(user)
         db.session.add(user)
         db.session.commit()
         flash("User created successfully.", "success")
@@ -1361,6 +1394,9 @@ def validate_registration(form, staff):
 
     if not username or not email or not name or not password:
         return "All fields are required."
+
+    if len(password) < 10:
+        return "Password must be at least 10 characters long."
 
     if confirm and password != confirm:
         return "Passwords do not match."
