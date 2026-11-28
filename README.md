@@ -1,139 +1,242 @@
 # EduTracker
 
-EduTracker helps the IISc–Ekstep Foundation case study team plan school sessions and keep records of session attendance, engagement, feedback, and technical issues. It has a Vue frontend and a Flask JSON API; the original Flask/Jinja interface remains available as well.
+EduTracker is a session-planning and record-keeping application for the IISc–EkStep Foundation case study. School staff can propose sessions and record attendance, engagement, feedback, and technical issues. Researchers can review records across schools, and superadmins can manage accounts and resolve schedule proposals.
+
+The project includes a Vue 3 frontend, a Flask REST API, and the existing Flask/Jinja web interface.
 
 ## Features
 
-- Register and sign in as staff or a researcher; a superadmin is created only when `BOOTSTRAP_ADMIN_PASSWORD` is configured.
-- Protect JSON routes with expiring Flask-Security authentication tokens.
-- Let staff work with their school's session logs and schedule proposals.
-- Let researchers review records and schedules across schools.
-- Let superadmins manage users and work across schools, including accepting or rejecting schedule proposals.
-- Create, view, update, and delete session logs, schedules, and eligible user accounts.
-- Export session records to CSV from the existing server-rendered superadmin interface.
+- Register staff and researcher accounts; bootstrap a superadmin from environment settings.
+- Sign in with a username or email and receive a time-limited API access token.
+- Create, read, update, and delete session logs and schedule proposals, subject to role and school permissions.
+- Let superadmins create and manage staff and researcher accounts.
+- Filter sessions by school and date, and schedules by school and status.
+- Export session data to CSV from the server-rendered interface.
+- Store data in SQLite by default, with PostgreSQL supported through `DATABASE_URL`.
 
-## Current stack
+## Tech stack
 
-- Backend: Flask, Flask-SQLAlchemy, Flask-Migrate, Flask-Login, and Flask-Security-Too
-- Frontend: Vue 3, Vite, and Axios
-- Database: SQLite by default; PostgreSQL can be selected with `DATABASE_URL`
+- **Backend:** Python, Flask, Flask-SQLAlchemy, Flask-Migrate, Flask-Login, Flask-Security-Too
+- **Frontend:** Vue 3, Vite, Axios
+- **Database:** SQLite by default; PostgreSQL optional
+- **Background jobs:** Celery and Redis are not currently implemented. CSV exports run synchronously.
 
-The Vue interface supports sign-in, registration, session log management, schedule proposals, and superadmin account management. It uses the JSON API with Flask-Security tokens. The existing Jinja pages remain available.
-
-## Prerequisites
+## Requirements
 
 - Python 3.10 or newer
 - Node.js 20.19 or newer
+- npm
 
-## Local setup
+## Local setup (Windows PowerShell)
 
-1. Create and activate a Python virtual environment.
+Run these commands from the project root:
 
-   ```powershell
-   py -m venv .venv
-   .\.venv\Scripts\Activate.ps1
-   ```
+```powershell
+Set-Location "E:\my projects\IIC\iisc-case-study-main"
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+Copy-Item .env.example .env
+```
 
-2. Install backend dependencies and configure the environment.
+Edit `.env` and set unique random values for `SECRET_KEY` and `SECURITY_PASSWORD_SALT`. For a local demo, configure the following account settings:
 
-   ```powershell
-   python -m pip install -r requirements.txt
-   Copy-Item .env.example .env
-   ```
+```dotenv
+BOOTSTRAP_ADMIN_USERNAME=admin
+BOOTSTRAP_ADMIN_EMAIL=admin@example.com
+BOOTSTRAP_ADMIN_NAME=Demo Administrator
+BOOTSTRAP_ADMIN_PASSWORD=DemoAdmin123!
+DEMO_STAFF_PASSWORD=DemoStaff123!
+```
 
-   Replace `SECRET_KEY` and `SECURITY_PASSWORD_SALT` in `.env` with separate long random values. Set `BOOTSTRAP_ADMIN_PASSWORD` to create the initial administrator on first startup. To populate the demo dataset with `python seed.py`, also set `DEMO_STAFF_PASSWORD`. Leave `DATABASE_URL` as-is for a local SQLite database, or provide a PostgreSQL connection URL. For an HTTPS deployment, set `COOKIE_SECURE=true`.
+These example passwords are for a local demo database only. Do not use them on a public or production deployment. Keep `.env` private; it is ignored by Git.
 
-3. Start Flask from the project root.
+### Create the demo data
 
-   ```powershell
-   python app.py
-   ```
+After configuring `.env`, run:
 
-   The existing server-rendered app is available at `http://127.0.0.1:5000`. The API health endpoint is `http://127.0.0.1:5000/api/health`. The first startup creates or updates the local schema and creates an administrator only if `BOOTSTRAP_ADMIN_PASSWORD` is set.
+```powershell
+python seed.py
+```
 
-4. In a second terminal, install and start the Vue frontend.
+This creates the superadmin if one does not already exist, creates staff accounts for Schools A, B, and C, and adds example sessions and schedules. Seeding is safe to rerun for existing demo data; it does not reset passwords on accounts that already exist. On an existing database, use the password that was set when each account was first created.
 
-   ```powershell
-   cd frontend
-   npm install
-   npm run dev
-   ```
+### Sample demo accounts
 
-   Open the URL printed by Vite (normally `http://localhost:5173`). During development, Vite forwards `/api` requests to Flask on port 5000.
+These accounts are created by `python seed.py` on a new local database with the example `.env` values above:
 
-## API
+| Role | Username | Email | Password |
+| --- | --- | --- | --- |
+| Superadmin | `admin` | `admin@example.com` | `DemoAdmin123!` |
+| Staff, School A | `staff_A` | `staffA@school.edu` | `DemoStaff123!` |
+| Staff, School B | `staff_B` | `staffB@school.edu` | `DemoStaff123!` |
+| Staff, School C | `staff_C` | `staffC@school.edu` | `DemoStaff123!` |
 
-### `GET /api/health`
+Researchers are not seeded. Create a researcher through the Vue registration form or `POST /api/auth/register`. Public registration supports the `staff` and `researcher` roles; superadmin accounts must be bootstrapped through environment settings.
 
-Returns a basic service status for frontend connectivity checks. API responses use JSON, except successful deletes which return HTTP 204 with an empty body.
+## Run the application
+
+Keep both servers running in separate PowerShell terminals.
+
+**Terminal 1 — Flask backend**, from the project root:
+
+```powershell
+Set-Location "E:\my projects\IIC\iisc-case-study-main"
+& ".\.venv\Scripts\python.exe" app.py
+```
+
+Flask serves the API and server-rendered interface at `http://127.0.0.1:5000`.
+
+**Terminal 2 — Vue frontend:**
+
+```powershell
+Set-Location "E:\my projects\IIC\iisc-case-study-main\frontend"
+npm install
+npm run dev -- --host 127.0.0.1 --port 5173
+```
+
+Open the Vue app at `http://127.0.0.1:5173`. Vite proxies requests under `/api` to Flask on port 5000. The API readiness endpoint is `http://127.0.0.1:5000/api/health` and returns:
 
 ```json
+{"status":"ok","service":"edutracker-api"}
+```
+
+If a port is already in use, stop the existing development server before starting another copy. Use `Ctrl+C` in the server terminal to stop it.
+
+## Authentication
+
+### Register
+
+`POST /api/auth/register` creates a staff or researcher account and returns an access token. The password must be at least 10 characters. Staff registration requires a school (`A`, `B`, or `C`); researchers do not have a school.
+
+```http
+POST /api/auth/register
+Content-Type: application/json
+
 {
-  "status": "ok",
-  "service": "edutracker-api"
+  "username": "researcher_1",
+  "email": "researcher@example.com",
+  "name": "Example Researcher",
+  "password": "A-Strong-Password-1!",
+  "role": "researcher"
 }
 ```
 
-### Authentication
+### Login and use a token
 
-- `POST /api/auth/register` — register a staff or researcher account. Staff registration requires a school. Registration requires `username`, `email`, `name`, and a password of at least 10 characters.
-- `POST /api/auth/login` — accept `username` or `email` plus `password`; returns an eight-hour access token.
-- `GET /api/auth/me` — return the authenticated account.
-- `POST /api/auth/logout` — rotate the account token identifier, invalidating its existing tokens.
+`POST /api/auth/login` accepts a username or email and password. The response includes an eight-hour token. Send it on protected routes using the `Authentication-Token` header:
 
-Send the token in the `Authentication-Token` request header on protected routes. Flask-Security signs the token and expires it after eight hours. An administrator password reset, account deactivation, or logout invalidates outstanding tokens.
-The Vue app keeps the token in the current browser tab's session storage and attaches it to API requests automatically.
+```http
+POST /api/auth/login
+Content-Type: application/json
+
+{"username":"staff_A","password":"DemoStaff123!"}
+```
 
 ```http
 Authentication-Token: <access_token>
 Accept: application/json
 ```
 
-### Resource endpoints
+The Vue app stores its token in the current tab's session storage and adds the header to API requests. `POST /api/auth/logout` invalidates existing tokens for that account. Deactivating an account or changing its password also invalidates outstanding tokens.
 
-| Resource | Endpoints | Access |
+## REST API
+
+All API routes are under `/api`. Protected routes require a valid `Authentication-Token`. JSON errors have the form `{"error":"..."}`. Successful deletes return HTTP `204` with an empty response body.
+
+### Authentication routes
+
+| Method | Endpoint | Access |
 | --- | --- | --- |
-| Session logs | `GET/POST /api/sessions`, `GET/PATCH/DELETE /api/sessions/{id}` | Staff can manage their school; researchers can read; superadmins can manage all schools. |
-| Schedules | `GET/POST /api/schedules`, `GET/PATCH/DELETE /api/schedules/{id}` | Staff can manage their own pending proposals and view their school; researchers can read; superadmins can manage all schools and resolve proposals. |
-| Users | `GET/POST /api/users`, `GET/PATCH/DELETE /api/users/{id}` | Superadmin only. Accounts with session or schedule history can be deactivated instead of deleted. |
+| `GET` | `/api/health` | Public |
+| `POST` | `/api/auth/register` | Public; creates staff or researcher |
+| `POST` | `/api/auth/login` | Public |
+| `GET` | `/api/auth/me` | Authenticated |
+| `POST` | `/api/auth/logout` | Authenticated |
 
-Session list filters: `school`, `date_from`, `date_to`. Schedule list filters: `school`, `status`. Staff school scope is enforced from the authenticated account, regardless of query or request data.
+### Session logs
 
-Create and update routes accept JSON. Dates use `YYYY-MM-DD`; times use 24-hour `HH:MM` and the end time must follow the start. Session log creation requires `date`, `start_time`, `end_time`, `headcount`, and `engagement`; engagement must be from 0 to 100. Schedule creation requires `proposed_date`, `start_time`, and `end_time`; superadmins must also provide `school`.
+| Method | Endpoint | Access |
+| --- | --- | --- |
+| `GET` | `/api/sessions` | Staff, researcher, superadmin |
+| `POST` | `/api/sessions` | Staff, superadmin |
+| `GET` | `/api/sessions/{id}` | Staff, researcher, superadmin |
+| `PATCH` | `/api/sessions/{id}` | Staff, superadmin |
+| `DELETE` | `/api/sessions/{id}` | Staff, superadmin |
 
-Example login:
+Staff can access and manage session logs for their own school. Researchers have read-only access across schools. Superadmins can manage all schools. List filters: `school`, `date_from`, and `date_to` (dates use `YYYY-MM-DD`). A staff member's school is taken from their account; superadmins must include `school` when creating a session.
 
-```http
-POST /api/auth/login
-Content-Type: application/json
+Create a session with `date`, `start_time`, `end_time`, `headcount`, and `engagement`. Times use 24-hour `HH:MM`; the end must follow the start. `engagement` must be an integer from 0 to 100. Other accepted fields include `session_type`, `notes`, `feedback_sheets_collected`, `supervisor_present`, `technical_issue`, `issue_description`, `time_lost_minutes`, `issue_resolved`, `called_superadmin`, and three student feedback fields.
 
-{"username":"staff_A","password":"your-password"}
+```json
+{
+  "date": "2026-10-12",
+  "start_time": "09:00",
+  "end_time": "10:00",
+  "headcount": 35,
+  "engagement": 82,
+  "session_type": "normal",
+  "notes": "Students participated in the reading activity."
+}
 ```
 
-API errors return `{"error":"..."}` with an appropriate HTTP status (400 validation, 401 authentication, 403 permission, 404 missing resource, 409 conflict).
+### Schedule proposals
 
-## Deployment notes
+| Method | Endpoint | Access |
+| --- | --- | --- |
+| `GET` | `/api/schedules` | Staff, researcher, superadmin |
+| `POST` | `/api/schedules` | Staff, superadmin |
+| `GET` | `/api/schedules/{id}` | Staff, researcher, superadmin |
+| `PATCH` | `/api/schedules/{id}` | Staff, superadmin |
+| `DELETE` | `/api/schedules/{id}` | Staff, superadmin |
 
-- Keep `.env`, database files, and uploaded photos out of the public repository.
-- Configure stable, unique `SECRET_KEY` and `SECURITY_PASSWORD_SALT` values; changing either can invalidate active sessions or tokens.
-- Use HTTPS and set `COOKIE_SECURE=true` for deployed environments. Leave `FLASK_DEBUG=0` outside local development.
-- Set `DATABASE_URL` to a managed PostgreSQL database for a persistent multi-user deployment. SQLite is intended for local development.
+Staff can view schedules for their school and edit or delete only their own pending proposals. Researchers have read-only access. Superadmins can manage schedules across schools and resolve proposals. List filters: `school` and `status` (`pending`, `accepted`, `rejected`, or `cancelled`).
 
-## Background jobs
+Create a proposal with `proposed_date`, `start_time`, and `end_time` (date format `YYYY-MM-DD`, time format `HH:MM`). `session_type` (`normal` or `experiment`) and `topic` are optional. Staff school is taken from the signed-in account; superadmins must include `school`. Only superadmins can change proposal `status`.
 
-Celery and Redis are optional and are not enabled in this version. Current CSV exports are generated synchronously; a task queue can be added if export volume grows.
+### User management
 
-## Public repository
+All user management routes require a superadmin token.
 
-<https://github.com/anshverma1975/iisc-case-study>
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `GET` | `/api/users` | List users |
+| `POST` | `/api/users` | Create a staff or researcher |
+| `GET` | `/api/users/{id}` | Get a user |
+| `PATCH` | `/api/users/{id}` | Update account details, role, active state, or password |
+| `DELETE` | `/api/users/{id}` | Delete a user without activity history |
+
+Accounts with session or schedule history cannot be deleted; deactivate them instead. Superadmin accounts cannot be created or promoted through this API.
+
+### Common status codes
+
+- `400` — invalid or incomplete request data
+- `401` — missing, invalid, or expired token; or invalid login credentials
+- `403` — the account role does not allow the action
+- `404` — the requested resource does not exist or is outside the user's school scope
+- `409` — duplicate account or conflicting operation
+
+## Configuration and deployment
+
+- `.env.example` lists supported settings. `.env`, database files, and uploaded photos are excluded from Git.
+- SQLite is used by default. Set `DATABASE_URL` to a PostgreSQL connection string for PostgreSQL.
+- Use unique, randomly generated `SECRET_KEY` and `SECURITY_PASSWORD_SALT` values. Do not publish them.
+- Use HTTPS and set `COOKIE_SECURE=true` in an HTTPS deployment. Keep `FLASK_DEBUG=0` outside local development.
+- The Vue dev server is for local development. A production frontend build can be created with `cd frontend; npm run build`; hosting the generated `frontend/dist` files is a separate deployment configuration.
+- Celery and Redis background jobs are not included in this version.
 
 ## Project structure
 
 ```text
-api/                 Flask JSON API blueprint
+api/                 Flask JSON API (auth, sessions, schedules, users)
 frontend/            Vue 3 + Vite application
 models.py            SQLAlchemy models
-app.py                Flask app factory and existing web routes
-templates/            Existing Jinja pages
-static/                Existing static assets
+app.py               Flask app factory and server-rendered routes
+seed.py              Local demo accounts and sample data
+templates/           Jinja templates
+static/              Static assets and uploaded files
 ```
+
+## Repository
+
+[GitHub: anshverma1975/iisc-case-study](https://github.com/anshverma1975/iisc-case-study)
