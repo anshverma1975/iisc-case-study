@@ -5,14 +5,14 @@ Made for IISc - Ekstep Foundation's Case study.
 ## Project overview
 EduTracker records classroom sessions and schedules across schools. It has three roles: superadmin, researcher and lab staff.
 
-**Tech stack:** Flask, SQLAlchemy, Flask-Security, Vue 3, Axios. SQLite by default, PostgreSQL through `DATABASE_URL`.
+**Tech stack:** Flask, SQLAlchemy, Flask-Security (backend); Vue 3, Vue Router, Axios, Bootstrap (frontend, loaded from CDN, no build step). SQLite by default, PostgreSQL through `DATABASE_URL`.
 
 ## Features
 - Registration, login and role-based access
 - Token authentication for the REST API (Flask-Security)
 - CRUD for session logs, schedule proposals and users
 - Session photo capture, filters, CSV export and school summaries
-- Server-rendered web app at `/` and a Vue + Axios client at `/vue`
+- Single-page Vue app for all roles, using the token API
 
 ## Installation
 ```bash
@@ -24,7 +24,11 @@ pip install -r requirements.txt
 python seed.py                 # demo accounts and data
 python app.py
 ```
-Open http://127.0.0.1:5000 (web app) or http://127.0.0.1:5000/vue (Vue client).
+Open http://127.0.0.1:5000. An internet connection is needed for the CDN libraries.
+
+## Project structure
+- `app.py`, `api.py`, `models.py`: Flask app, REST API, database models
+- `static/app/`: Vue application (`main.js` routes, `components.js`, `pages/`)
 
 ## Demo logins
 | Role | Username | Password |
@@ -46,7 +50,7 @@ Tokens last 24 hours. Errors look like `{"error": "message"}` with status 400, 4
 ### Authentication
 | Method | Endpoint | Body | Access |
 |---|---|---|---|
-| POST | `/api/auth/register` | `username, email, name, password, role` (`staff` or `researcher`), `school` for staff | Public |
+| POST | `/api/auth/register` | `username, email, name, password, role` (`staff` or `researcher`), `school` for staff, optional `confirm_password` | Public |
 | POST | `/api/auth/login` | `username, password` → `token, user` | Public |
 | GET | `/api/auth/me` | | Any role |
 
@@ -55,11 +59,11 @@ Staff only see their own school.
 
 | Method | Endpoint | Access |
 |---|---|---|
-| GET | `/api/sessions`, `/api/sessions/<id>` | Any role |
+| GET | `/api/sessions` (filters: `school, start_date, end_date`), `/api/sessions/<id>` (includes `photo`) | Any role |
 | POST | `/api/sessions` | Staff, superadmin |
 | PUT, DELETE | `/api/sessions/<id>` | Superadmin |
 
-Body: `date` (YYYY-MM-DD, defaults to today), `start_time`, `end_time` (HH:MM), `headcount`, `engagement` (0-100), `school` (superadmin only, on create). Optional: `session_type`, `notes`, `technical_issue`, `issue_description`, `time_lost_minutes`, `issue_resolved`, `called_superadmin`, `supervisor_present`, `feedback_sheets_collected`, `student_feedback_1` to `_3`. Photo upload is available in the web app only.
+Body: `photo` (image data URL, required on create), `date` (YYYY-MM-DD; always today for staff), `start_time`, `end_time` (HH:MM), `headcount`, `engagement` (0-100), `school` (superadmin only, on create). Optional: `session_type`, `notes`, `technical_issue`, `issue_description`, `time_lost_minutes`, `issue_resolved`, `called_superadmin`, `supervisor_present`, `feedback_sheets_collected`, `student_feedback_1` to `_3`. Staff can log once per day, on a day with an accepted schedule (or with `resuming: true`).
 
 ### Schedule proposals
 | Method | Endpoint | Access |
@@ -69,6 +73,7 @@ Body: `date` (YYYY-MM-DD, defaults to today), `start_time`, `end_time` (HH:MM), 
 | PUT | `/api/schedules/<id>` | Proposer or superadmin, pending only |
 | DELETE | `/api/schedules/<id>` | Proposer (not accepted) or superadmin |
 | POST | `/api/schedules/<id>/accept`, `/reject` | The other party (staff or superadmin) |
+| POST | `/api/schedules/<id>/cancel` | Staff proposer, more than 3 hours ahead |
 
 Body: `date, start_time, end_time`, optional `topic, session_type`, `school` (superadmin only, on create). Staff must pick a date 1 to 7 days ahead.
 
@@ -79,6 +84,14 @@ Body: `date, start_time, end_time`, optional `topic, session_type`, `school` (su
 | POST | `/api/users` | same as register | Superadmin |
 | PUT | `/api/users/<id>` | `name, email, school` | Superadmin |
 | DELETE | `/api/users/<id>` | | Superadmin; refused if the user has records |
+
+### Dashboards and reports
+| Method | Endpoint | Access |
+|---|---|---|
+| GET | `/api/dashboard` | Any role |
+| GET | `/api/upcoming` | Staff, superadmin |
+| GET | `/api/staff`, `/api/schools` | Researcher |
+| GET | `/api/export` (CSV; filters: `school, start_date, end_date`) | Superadmin |
 
 ### Example
 ```bash

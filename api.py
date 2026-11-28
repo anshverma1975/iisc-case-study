@@ -1,8 +1,11 @@
 """JSON REST API under /api. Protected endpoints need the Authentication-Token header."""
+import csv
+import io
+import re
 from datetime import date, datetime, timedelta
 from functools import wraps
 
-from flask import Blueprint, current_app, jsonify, request
+from flask import Blueprint, Response, current_app, jsonify, request
 from flask_security import auth_token_required, current_user
 
 from models import db, User, SessionLog, SessionPhoto, Schedule
@@ -43,7 +46,9 @@ def create_user(data):
     fields = {k: str(data.get(k) or "").strip() for k in ("username", "email", "name", "role", "school")}
     password = str(data.get("password") or "")
     if not all([fields["username"], fields["email"], fields["name"], password]):
-        return None, "username, email, name and password are required."
+        return None, "All fields are required."
+    if data.get("confirm_password") and password != data["confirm_password"]:
+        return None, "Passwords do not match."
     if fields["role"] not in ("staff", "researcher"):
         return None, "role must be staff or researcher."
     if fields["role"] == "staff" and fields["school"] not in current_app.config["SCHOOLS"]:
@@ -100,6 +105,23 @@ def log_json(log):
     return data
 
 
+PHOTO_PATTERN = re.compile(r"^data:image/(png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=]+$")
+
+
+def filtered_logs():
+    """Logs visible to the current user, narrowed by the optional query filters."""
+    query = school_scoped(SessionLog.query, SessionLog)
+    if request.args.get("school"):
+        query = query.filter(SessionLog.school == request.args["school"])
+    start = parse_date(request.args.get("start_date"))
+    end = parse_date(request.args.get("end_date"))
+    if start:
+        query = query.filter(SessionLog.date >= start)
+    if end:
+        query = query.filter(SessionLog.date <= end)
+    return query.order_by(SessionLog.date.desc())
+
+
 def parse_date(value):
     try:
         return date.fromisoformat(str(value))
@@ -151,32 +173,56 @@ def apply_log(log, data):
         return "headcount must be a number, 0 or more."
     if log.engagement is None or not 0 <= log.engagement <= 100:
         return "engagement must be a number from 0 to 100."
+    if not log.technical_issue:
+        log.issue_description = None
+        log.time_lost_minutes = None
+        log.issue_resolved = False
+        log.called_superadmin = False
+    if data.get("photo"):
+        if not PHOTO_PATTERN.match(str(data["photo"])):
+            return "Please upload a valid image file."
+        log.session_start_photo_data = data["photo"]
     return None
 
 
 @api.get("/sessions")
 @token_required()
 def list_sessions():
-    logs = school_scoped(SessionLog.query, SessionLog).order_by(SessionLog.date.desc()).all()
-    return jsonify([log_json(x) for x in logs])
+    return jsonify([log_json(x) for x in filtered_logs().all()])
 
 
 @api.get("/sessions/<int:item_id>")
 @token_required()
 def get_session(item_id):
     log = find(SessionLog, item_id)
-    return jsonify(log_json(log)) if log else error("Not found.", 404)
+    if not log:
+        return error("Not found.", 404)
+    return jsonify({**log_json(log), "photo": log.session_start_photo_data})
 
 
 @api.post("/sessions")
 @token_required("staff", "superadmin")
 def create_session():
     data = body()
-    school = current_user.school if current_user.role == "staff" else data.get("school")
+    today = date.today()
+    if current_user.role == "staff":
+        school = current_user.school
+        if SessionLog.query.filter_by(created_by=current_user.id, date=today).first():
+            return error("You have already logged a session for today.", 409)
+        scheduled = Schedule.query.filter_by(
+            school=school, status="accepted", proposed_date=today
+        ).first()
+        if not scheduled and data.get("resuming") is not True:
+            return error("No session scheduled for today.")
+        data = {**data, "date": today.isoformat()}
+    else:
+        school = data.get("school")
     if school not in current_app.config["SCHOOLS"]:
         return error("Please select a valid school.")
+    if not data.get("photo"):
+        return error("Session start photo is required.")
     log = SessionLog(school=school, created_by=current_user.id)
-    message = apply_log(log, {"date": date.today().isoformat(), **data})
+    message = apply_log(log, data)
     if message:
         return error(message)
     db.session.add(log)
@@ -190,8 +236,13 @@ def update_session(item_id):
     log = find(SessionLog, item_id)
     if not log:
         return error("Not found.", 404)
+    data = body()
+    if "school" in data:
+        if data["school"] not in current_app.config["SCHOOLS"]:
+            return error("Please select a valid school.")
+        log.school = data["school"]
     with db.session.no_autoflush:
-        message = apply_log(log, body())
+        message = apply_log(log, data)
     if message:
         return error(message)
     db.session.commit()
@@ -215,7 +266,33 @@ def delete_session(item_id):
 def schedule_json(s):
     return {"id": s.id, "school": s.school, "date": s.proposed_date.isoformat(),
             "start_time": s.start_time, "end_time": s.end_time, "topic": s.topic,
-            "session_type": s.session_type, "status": s.status, "proposed_by": s.proposed_by}
+            "session_type": s.session_type, "status": s.status, "proposed_by": s.proposed_by,
+            "proposer": s.proposer.name if s.proposer else None,
+            "proposer_role": s.proposer.role if s.proposer else None,
+            "can_cancel": can_cancel(s)}
+
+
+def starts_at(item):
+    try:
+        return datetime.combine(item.proposed_date,
+                                datetime.strptime(item.start_time, "%H:%M").time())
+    except (TypeError, ValueError):
+        return None
+
+
+def can_cancel(item):
+    start = starts_at(item)
+    return bool(item.status == "pending" and item.proposed_by == current_user.id
+                and start and start - datetime.now() > timedelta(hours=3))
+
+
+def auto_reject_expired_proposals():
+    """Mark pending proposals whose start time has already passed as rejected."""
+    for item in Schedule.query.filter_by(status="pending").all():
+        start = starts_at(item)
+        if start and start < datetime.now():
+            item.status = "rejected"
+    db.session.commit()
 
 
 def apply_schedule(item, data):
@@ -259,7 +336,11 @@ def may_edit(item):
 @api.get("/schedules")
 @token_required()
 def list_schedules():
-    items = school_scoped(Schedule.query, Schedule).order_by(Schedule.proposed_date.desc()).all()
+    auto_reject_expired_proposals()
+    query = school_scoped(Schedule.query, Schedule)
+    if request.args.get("school"):
+        query = query.filter(Schedule.school == request.args["school"])
+    items = query.order_by(Schedule.proposed_date.desc()).all()
     return jsonify([schedule_json(x) for x in items])
 
 
@@ -320,6 +401,23 @@ def resolve_schedule(item_id, action):
         return error("This proposal has already been resolved.")
     item.status = "accepted" if action == "accept" else "rejected"
     item.resolved_by = current_user.id
+    db.session.commit()
+    return jsonify(schedule_json(item))
+
+
+@api.post("/schedules/<int:item_id>/cancel")
+@token_required("staff")
+def cancel_schedule(item_id):
+    item = find(Schedule, item_id)
+    if not item:
+        return error("Not found.", 404)
+    if item.proposed_by != current_user.id:
+        return error("You are not authorized to cancel that proposal.", 403)
+    if item.status != "pending":
+        return error("Only pending proposals can be cancelled.")
+    if not can_cancel(item):
+        return error("Proposals can only be cancelled more than 3 hours before the start time.")
+    item.status = "cancelled"
     db.session.commit()
     return jsonify(schedule_json(item))
 
@@ -394,3 +492,117 @@ def delete_user(user_id):
     db.session.delete(user)
     db.session.commit()
     return "", 204
+
+
+# ---------- Dashboards and reports ----------
+
+def current_week(query):
+    today = date.today()
+    monday = today - timedelta(days=today.weekday())
+    return query.filter(SessionLog.date >= monday, SessionLog.date <= monday + timedelta(days=6))
+
+
+def average_engagement(logs):
+    return round(sum(x.engagement for x in logs) / len(logs)) if logs else 0
+
+
+@api.get("/dashboard")
+@token_required()
+def dashboard():
+    if current_user.role == "superadmin":
+        auto_reject_expired_proposals()
+    today = date.today()
+    staff = current_user.role == "staff"
+    week = current_week(school_scoped(SessionLog.query, SessionLog)).all()
+    if staff:
+        sent = Schedule.query.filter_by(proposed_by=current_user.id, status="pending").count()
+        incoming = (Schedule.query.join(User, Schedule.proposed_by == User.id)
+                    .filter(Schedule.school == current_user.school,
+                            Schedule.status == "pending", User.role == "superadmin").count())
+        pending = sent + incoming
+    else:
+        pending = Schedule.query.filter_by(status="pending").count()
+    recent = (school_scoped(SessionLog.query, SessionLog)
+              .order_by(SessionLog.date.desc()).limit(5 if staff else 10).all())
+    result = {
+        "stats": {"sessions_this_week": len(week), "avg_engagement": average_engagement(week),
+                  "tech_issues": sum(1 for x in week if x.technical_issue),
+                  "pending_proposals": pending},
+        "recent_logs": [log_json(x) for x in recent],
+    }
+    if staff:
+        accepted = Schedule.query.filter_by(school=current_user.school, status="accepted")
+        upcoming = (accepted.filter(Schedule.proposed_date >= today)
+                    .order_by(Schedule.proposed_date.asc()).first())
+        scheduled = accepted.filter(Schedule.proposed_date == today).first()
+        result["upcoming"] = schedule_json(upcoming) if upcoming else None
+        result["schedule_today"] = schedule_json(scheduled) if scheduled else None
+        result["already_logged_today"] = SessionLog.query.filter_by(
+            created_by=current_user.id, date=today).first() is not None
+    return jsonify(result)
+
+
+@api.get("/upcoming")
+@token_required("staff", "superadmin")
+def upcoming_sessions():
+    auto_reject_expired_proposals()
+    today = date.today()
+    query = school_scoped(Schedule.query.filter(
+        Schedule.status == "accepted", Schedule.proposed_date >= today), Schedule)
+    if request.args.get("school"):
+        query = query.filter(Schedule.school == request.args["school"])
+    logged = {(x.school, x.date) for x in SessionLog.query.all()}
+    return jsonify([
+        {**schedule_json(x), "is_today": x.proposed_date == today,
+         "already_logged": (x.school, x.proposed_date) in logged}
+        for x in query.order_by(Schedule.proposed_date.asc()).all()
+    ])
+
+
+@api.get("/staff")
+@token_required("researcher")
+def staff_activity():
+    cutoff = date.today() - timedelta(days=30)
+    return jsonify([
+        {**user_json(u), "active": SessionLog.query.filter(
+            SessionLog.created_by == u.id, SessionLog.date >= cutoff).first() is not None}
+        for u in User.query.filter_by(role="staff").order_by(User.school).all()
+    ])
+
+
+@api.get("/schools")
+@token_required("researcher")
+def school_summaries():
+    summaries = []
+    for school in current_app.config["SCHOOLS"]:
+        coordinator = User.query.filter_by(role="staff", school=school).first()
+        week = current_week(SessionLog.query.filter(SessionLog.school == school)).all()
+        summaries.append({"school": school,
+                          "coordinator": coordinator.name if coordinator else "Unassigned",
+                          "sessions_this_week": len(week),
+                          "avg_engagement": average_engagement(week)})
+    return jsonify(summaries)
+
+
+@api.get("/export")
+@token_required("superadmin")
+def export_csv():
+    def safe(text):
+        text = (text or "").replace("\n", " ")
+        # stop spreadsheet apps from running a note as a formula
+        return "'" + text if text.startswith(("=", "+", "-", "@")) else text
+
+    def yes(flag):
+        return "Yes" if flag else "No"
+
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(["Date", "School", "Start Time", "End Time", "Headcount", "Engagement",
+                     "Session Type", "Supervisor Present", "Technical Issue",
+                     "Feedback Collected", "Notes"])
+    for x in filtered_logs().all():
+        writer.writerow([x.date.isoformat(), x.school, x.start_time, x.end_time, x.headcount,
+                         x.engagement, x.session_type, yes(x.supervisor_present),
+                         yes(x.technical_issue), yes(x.feedback_sheets_collected), safe(x.notes)])
+    return Response(buffer.getvalue(), mimetype="text/csv", headers={
+        "Content-Disposition": "attachment; filename=session_logs.csv"})
