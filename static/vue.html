@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>EduTracker - Vue client</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body class="bg-light">
+<div id="app" class="container py-4" style="max-width: 900px">
+  <h3>EduTracker (Vue + Axios)</h3>
+  <div v-if="message" class="alert alert-info">{{ message }}</div>
+
+  <form v-if="!user" class="card card-body" @submit.prevent="submitAuth">
+    <h5>{{ registering ? 'Register' : 'Login' }}</h5>
+    <input class="form-control mb-2" v-model="auth.username" placeholder="Username" required>
+    <input class="form-control mb-2" v-model="auth.password" type="password" placeholder="Password" required>
+    <template v-if="registering">
+      <input class="form-control mb-2" v-model="auth.name" placeholder="Full name" required>
+      <input class="form-control mb-2" v-model="auth.email" type="email" placeholder="Email" required>
+      <select class="form-select mb-2" v-model="auth.role">
+        <option value="researcher">Researcher</option><option value="staff">Staff</option>
+      </select>
+      <select v-if="auth.role === 'staff'" class="form-select mb-2" v-model="auth.school" required>
+        <option v-for="s in schools" :value="s">School {{ s }}</option>
+      </select>
+    </template>
+    <button class="btn btn-primary mb-2">{{ registering ? 'Create account' : 'Login' }}</button>
+    <button type="button" class="btn btn-link" @click="registering = !registering">
+      {{ registering ? 'Back to login' : 'Create an account' }}
+    </button>
+  </form>
+
+  <div v-else>
+    <div class="d-flex justify-content-between mb-3">
+      <span>{{ user.name }} ({{ user.role }})</span>
+      <button class="btn btn-sm btn-outline-danger" @click="logout">Logout</button>
+    </div>
+    <ul class="nav nav-tabs mb-3">
+      <li class="nav-item" v-for="(config, key) in tabs">
+        <button class="nav-link" :class="{ active: tab === key }" @click="open(key)">{{ config.title }}</button>
+      </li>
+    </ul>
+
+    <form v-if="canCreate || editing" class="card card-body mb-3" @submit.prevent="save">
+      <h6>{{ editing ? 'Edit #' + editing : 'Add new' }}</h6>
+      <div class="row g-2">
+        <div class="col-md-4" v-for="field in fields" :key="field.name">
+          <label class="form-label small mb-0">{{ field.name }}</label>
+          <select v-if="field.options" class="form-select" v-model="form[field.name]" :required="!field.optional">
+            <option v-for="o in field.options" :value="o">{{ o }}</option>
+          </select>
+          <input v-else class="form-control" :type="field.type || 'text'" v-model="form[field.name]" :required="!field.optional">
+        </div>
+      </div>
+      <div class="mt-2">
+        <button class="btn btn-success me-2">{{ editing ? 'Update' : 'Create' }}</button>
+        <button v-if="editing" type="button" class="btn btn-secondary" @click="reset">Cancel</button>
+      </div>
+    </form>
+
+    <div class="table-responsive">
+      <table class="table table-sm table-bordered bg-white">
+        <thead><tr><th v-for="c in tabs[tab].columns">{{ c }}</th><th>Actions</th></tr></thead>
+        <tbody>
+          <tr v-for="row in rows" :key="row.id">
+            <td v-for="c in tabs[tab].columns">{{ row[c] }}</td>
+            <td class="text-nowrap">
+              <template v-if="canRespond(row)">
+                <button class="btn btn-sm btn-success me-1" @click="respond(row, 'accept')">Accept</button>
+                <button class="btn btn-sm btn-warning me-1" @click="respond(row, 'reject')">Reject</button>
+              </template>
+              <button v-if="canEdit(row)" class="btn btn-sm btn-outline-primary me-1" @click="edit(row)">Edit</button>
+              <button v-if="canDelete(row)" class="btn btn-sm btn-outline-danger" @click="remove(row)">Delete</button>
+            </td>
+          </tr>
+          <tr v-if="!rows.length"><td :colspan="tabs[tab].columns.length + 1">No records.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/vue@3.5.13/dist/vue.global.prod.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/axios@1.7.9/dist/axios.min.js"></script>
+<script>
+const api = axios.create({ baseURL: '/api' });
+api.interceptors.request.use(config => {
+  const token = sessionStorage.getItem('token');
+  if (token) config.headers['Authentication-Token'] = token;
+  return config;
+});
+const schools = ['A', 'B', 'C'];
+const emptyAuth = () => ({ username: '', password: '', name: '', email: '', role: 'researcher', school: 'A' });
+
+Vue.createApp({
+  data: () => ({
+    user: null, registering: false, auth: emptyAuth(), schools, message: '',
+    tab: 'schedules', rows: [], form: {}, editing: null
+  }),
+  computed: {
+    tabs() {
+      const tabs = {
+        schedules: { title: 'Schedules', columns: ['id', 'school', 'date', 'start_time', 'end_time', 'topic', 'status'] },
+        sessions: { title: 'Session logs', columns: ['id', 'school', 'date', 'start_time', 'end_time', 'headcount', 'engagement', 'notes'] }
+      };
+      if (this.user.role === 'superadmin') {
+        tabs.users = { title: 'Users', columns: ['id', 'username', 'name', 'email', 'role', 'school'] };
+      }
+      return tabs;
+    },
+    canCreate() {
+      return this.user.role !== 'researcher';
+    },
+    fields() {
+      const school = { name: 'school', options: schools };
+      const times = [{ name: 'date', type: 'date' }, { name: 'start_time', type: 'time' }, { name: 'end_time', type: 'time' }];
+      const admin = this.user.role === 'superadmin';
+      if (this.tab === 'users') {
+        if (this.editing) {
+          return [{ name: 'name' }, { name: 'email', type: 'email' }, { ...school, optional: true }];
+        }
+        return [{ name: 'username' }, { name: 'password', type: 'password' }, { name: 'name' },
+          { name: 'email', type: 'email' }, { name: 'role', options: ['staff', 'researcher'] },
+          { ...school, optional: true }];
+      }
+      const first = admin && !this.editing ? [school] : [];
+      if (this.tab === 'schedules') {
+        return [...first, ...times, { name: 'topic', optional: true }];
+      }
+      return [...first, ...times, { name: 'headcount', type: 'number' },
+        { name: 'engagement', type: 'number' }, { name: 'notes', optional: true }];
+    }
+  },
+  methods: {
+    async run(action) {
+      this.message = '';
+      try {
+        await action();
+      } catch (e) {
+        if (e.response && e.response.status === 401 && this.user) this.logout();
+        this.message = (e.response && e.response.data.error) || 'Request failed.';
+      }
+    },
+    submitAuth() {
+      this.run(async () => {
+        if (this.registering) {
+          await api.post('/auth/register', this.auth);
+          this.registering = false;
+          this.message = 'Account created. Please log in.';
+          return;
+        }
+        const { data } = await api.post('/auth/login', this.auth);
+        sessionStorage.setItem('token', data.token);
+        this.user = data.user;
+        this.auth = emptyAuth();
+        await this.load();
+      });
+    },
+    logout() {
+      sessionStorage.removeItem('token');
+      this.user = null;
+      this.rows = [];
+      this.tab = 'schedules';
+      this.reset();
+    },
+    async load() {
+      this.rows = (await api.get('/' + this.tab)).data;
+    },
+    open(tab) {
+      this.tab = tab;
+      this.rows = [];
+      this.reset();
+      this.run(this.load);
+    },
+    reset() {
+      this.form = {};
+      this.editing = null;
+    },
+    edit(row) {
+      this.editing = row.id;
+      this.form = {};
+      this.$nextTick(() => this.fields.forEach(f => { this.form[f.name] = row[f.name]; }));
+    },
+    save() {
+      this.run(async () => {
+        if (this.editing) await api.put(`/${this.tab}/${this.editing}`, this.form);
+        else await api.post('/' + this.tab, this.form);
+        this.reset();
+        await this.load();
+        this.message = 'Saved.';
+      });
+    },
+    remove(row) {
+      if (!confirm('Delete #' + row.id + '?')) return;
+      this.run(async () => {
+        await api.delete(`/${this.tab}/${row.id}`);
+        this.reset();
+        await this.load();
+      });
+    },
+    respond(row, action) {
+      this.run(async () => {
+        await api.post(`/schedules/${row.id}/${action}`);
+        await this.load();
+      });
+    },
+    canRespond(row) {
+      if (this.tab !== 'schedules' || row.status !== 'pending' || row.proposed_by === this.user.id) return false;
+      return this.user.role !== 'researcher';
+    },
+    canEdit(row) {
+      if (this.user.role === 'superadmin') return this.tab !== 'schedules' || row.status === 'pending';
+      return this.tab === 'schedules' && row.proposed_by === this.user.id && row.status === 'pending';
+    },
+    canDelete(row) {
+      if (this.user.role === 'superadmin') return !(this.tab === 'users' && row.id === this.user.id);
+      return this.tab === 'schedules' && row.proposed_by === this.user.id && row.status !== 'accepted';
+    }
+  },
+  async mounted() {
+    if (sessionStorage.getItem('token')) {
+      await this.run(async () => {
+        this.user = (await api.get('/auth/me')).data;
+        await this.load();
+      });
+    }
+  }
+}).mount('#app');
+</script>
+</body>
+</html>

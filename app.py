@@ -271,6 +271,10 @@ def register_routes(app):
     def landing():
         return render_template("landing.html")
 
+    @app.route("/vue")
+    def vue_client():
+        return app.send_static_file("vue.html")
+
     @app.route("/login", methods=["GET", "POST"])
     def login():
         if current_user.is_authenticated:
