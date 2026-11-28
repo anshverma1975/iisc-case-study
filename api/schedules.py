@@ -5,7 +5,7 @@ from datetime import datetime
 from flask import Blueprint, jsonify, request
 from flask_security import current_user
 
-from api.common import api_error, token_roles
+from api.common import api_error, token_roles, valid_time, valid_time_range
 from config import Config
 from models import Schedule, db
 
@@ -79,13 +79,23 @@ def create_schedule():
         return api_error("Choose a valid school.")
     if proposed_date is None or not start_time or not end_time:
         return api_error("proposed_date, start_time, and end_time are required; use YYYY-MM-DD for the date.")
+    if not valid_time_range(start_time, end_time):
+        return api_error("Start and end times must be valid 24-hour times, with the end after the start.")
+    session_type = data.get("session_type", "normal")
+    if not isinstance(session_type, str) or session_type not in {"normal", "experiment"}:
+        return api_error("session_type must be normal or experiment.")
+    topic = data.get("topic", "")
+    if topic is not None and not isinstance(topic, str):
+        return api_error("topic must be text.")
+    if isinstance(topic, str) and len(topic) > 200:
+        return api_error("topic must be at most 200 characters.")
     item = Schedule(
         school=school,
         proposed_date=proposed_date,
         start_time=start_time,
         end_time=end_time,
-        session_type=str(data.get("session_type", "normal")),
-        topic=str(data.get("topic", "")).strip() or None,
+        session_type=session_type,
+        topic=topic.strip() or None if isinstance(topic, str) else None,
         proposed_by=current_user.id,
         status="pending",
     )
@@ -124,16 +134,22 @@ def update_schedule(schedule_id):
         item.proposed_date = parsed_date
     for field in ("start_time", "end_time"):
         if field in data:
-            value = str(data[field]).strip()
-            if not value:
-                return api_error(f"{field} cannot be empty.")
+            value = data[field]
+            if not valid_time(value):
+                return api_error(f"{field} must use 24-hour HH:MM format.")
             setattr(item, field, value)
-    for field in ("session_type", "topic"):
-        if field in data:
-            value = str(data[field]).strip()
-            if field == "topic":
-                value = value or None
-            setattr(item, field, value)
+    if ("start_time" in data or "end_time" in data) and not valid_time_range(item.start_time, item.end_time):
+        return api_error("Start and end times must be valid 24-hour times, with the end after the start.")
+    if "session_type" in data:
+        if not isinstance(data["session_type"], str) or data["session_type"] not in {"normal", "experiment"}:
+            return api_error("session_type must be normal or experiment.")
+        item.session_type = data["session_type"]
+    if "topic" in data:
+        if data["topic"] is not None and not isinstance(data["topic"], str):
+            return api_error("topic must be text.")
+        if isinstance(data["topic"], str) and len(data["topic"]) > 200:
+            return api_error("topic must be at most 200 characters.")
+        item.topic = data["topic"].strip() or None if isinstance(data["topic"], str) else None
     if "status" in data:
         status = data["status"]
         if current_user.role != "superadmin" or not isinstance(status, str) or status not in SCHEDULE_STATUSES:

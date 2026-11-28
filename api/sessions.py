@@ -5,7 +5,7 @@ from datetime import datetime
 from flask import Blueprint, jsonify, request
 from flask_security import current_user
 
-from api.common import api_error, token_roles
+from api.common import api_error, token_roles, valid_time, valid_time_range
 from config import Config
 from models import SessionLog, db
 
@@ -79,9 +79,15 @@ def _apply_fields(log, data, creating):
         if field not in data:
             continue
         value = data[field]
+        if field == "session_type" and (not isinstance(value, str) or value not in {"normal", "experiment"}):
+            return "session_type must be normal or experiment."
+        if field in {"notes", "issue_description", "student_feedback_1", "student_feedback_2", "student_feedback_3"} and value is not None and not isinstance(value, str):
+            return f"{field} must be text."
         if field in BOOL_FIELDS and not isinstance(value, bool):
             return f"{field} must be true or false."
         if field == "headcount":
+            if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()) or (isinstance(value, str) and not value.lstrip("-").isdigit()):
+                return "headcount must be an integer."
             try:
                 value = int(value)
             except (TypeError, ValueError):
@@ -89,6 +95,8 @@ def _apply_fields(log, data, creating):
             if value < 0:
                 return "headcount cannot be negative."
         if field == "engagement":
+            if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()) or (isinstance(value, str) and not value.isdigit()):
+                return "engagement must be an integer from 0 to 100."
             try:
                 value = int(value)
             except (TypeError, ValueError):
@@ -96,6 +104,8 @@ def _apply_fields(log, data, creating):
             if not 0 <= value <= 100:
                 return "engagement must be an integer from 0 to 100."
         if field == "time_lost_minutes" and value is not None:
+            if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()) or (isinstance(value, str) and not value.lstrip("-").isdigit()):
+                return "time_lost_minutes must be an integer."
             try:
                 value = int(value)
             except (TypeError, ValueError):
@@ -106,10 +116,13 @@ def _apply_fields(log, data, creating):
 
     for field in ("start_time", "end_time"):
         if field in data:
-            value = str(data[field]).strip()
-            if not value:
-                return f"{field} cannot be empty."
+            value = data[field]
+            if not valid_time(value):
+                return f"{field} must use 24-hour HH:MM format."
             setattr(log, field, value)
+    if creating or "start_time" in data or "end_time" in data:
+        if not valid_time_range(log.start_time, log.end_time):
+            return "Start and end times must be valid 24-hour times, with the end after the start."
     return None
 
 
@@ -135,6 +148,8 @@ def list_sessions():
         if end is None:
             return api_error("date_to must use YYYY-MM-DD format.")
         query = query.filter(SessionLog.date <= end)
+    if request.args.get("date_from") and request.args.get("date_to") and start > end:
+        return api_error("date_from must be before or equal to date_to.")
     logs = query.order_by(SessionLog.date.desc(), SessionLog.id.desc()).all()
     return jsonify({"items": [session_payload(log) for log in logs], "count": len(logs)})
 

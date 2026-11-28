@@ -1,6 +1,7 @@
 """Shared authentication, authorization, and response helpers for the API."""
 
 from functools import wraps
+from datetime import datetime
 
 from flask import current_app, jsonify
 from email_validator import EmailNotValidError, validate_email
@@ -58,3 +59,18 @@ def normalized_email(value):
         return validate_email(value, check_deliverability=False).normalized
     except (EmailNotValidError, TypeError):
         return None
+
+
+def valid_time(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        return datetime.strptime(value, "%H:%M").strftime("%H:%M") == value
+    except ValueError:
+        return False
+
+
+def valid_time_range(start, end):
+    if not valid_time(start) or not valid_time(end):
+        return False
+    return datetime.strptime(start, "%H:%M") < datetime.strptime(end, "%H:%M")

@@ -1,14 +1,24 @@
 # EduTracker
 
-EduTracker helps the IISc–Ekstep Foundation case study team plan school sessions and keep records of session attendance, engagement, feedback, and technical issues. The existing Flask/Jinja application remains available while a Vue frontend and JSON API are introduced in stages.
+EduTracker helps the IISc–Ekstep Foundation case study team plan school sessions and keep records of session attendance, engagement, feedback, and technical issues. It has a Vue frontend and a Flask JSON API; the original Flask/Jinja interface remains available as well.
+
+## Features
+
+- Register and sign in as staff or a researcher; a superadmin is created only when `BOOTSTRAP_ADMIN_PASSWORD` is configured.
+- Protect JSON routes with expiring Flask-Security authentication tokens.
+- Let staff work with their school's session logs and schedule proposals.
+- Let researchers review records and schedules across schools.
+- Let superadmins manage users and work across schools, including accepting or rejecting schedule proposals.
+- Create, view, update, and delete session logs, schedules, and eligible user accounts.
+- Export session records to CSV from the existing server-rendered superadmin interface.
 
 ## Current stack
 
 - Backend: Flask, Flask-SQLAlchemy, Flask-Migrate, Flask-Login, and Flask-Security-Too
-- Frontend foundation: Vue 3, Vite, and Axios
+- Frontend: Vue 3, Vite, and Axios
 - Database: SQLite by default; PostgreSQL can be selected with `DATABASE_URL`
 
-The Vue interface supports sign-in, registration, session log management, schedule proposals, and superadmin account management. It uses the JSON API with Flask-Security tokens. The existing Jinja pages remain available during the transition.
+The Vue interface supports sign-in, registration, session log management, schedule proposals, and superadmin account management. It uses the JSON API with Flask-Security tokens. The existing Jinja pages remain available.
 
 ## Prerequisites
 
@@ -31,7 +41,7 @@ The Vue interface supports sign-in, registration, session log management, schedu
    Copy-Item .env.example .env
    ```
 
-   Set `SECRET_KEY` and `SECURITY_PASSWORD_SALT` in `.env` to long random values. Set `BOOTSTRAP_ADMIN_PASSWORD` to create the initial administrator on first startup. To populate the demo dataset with `python seed.py`, also set `DEMO_STAFF_PASSWORD`. Leave `DATABASE_URL` as-is for a local SQLite database, or provide a PostgreSQL connection URL.
+   Replace `SECRET_KEY` and `SECURITY_PASSWORD_SALT` in `.env` with separate long random values. Set `BOOTSTRAP_ADMIN_PASSWORD` to create the initial administrator on first startup. To populate the demo dataset with `python seed.py`, also set `DEMO_STAFF_PASSWORD`. Leave `DATABASE_URL` as-is for a local SQLite database, or provide a PostgreSQL connection URL. For an HTTPS deployment, set `COOKIE_SECURE=true`.
 
 3. Start Flask from the project root.
 
@@ -39,7 +49,7 @@ The Vue interface supports sign-in, registration, session log management, schedu
    python app.py
    ```
 
-   The existing server-rendered app is available at `http://127.0.0.1:5000`. The API health endpoint is `http://127.0.0.1:5000/api/health`.
+   The existing server-rendered app is available at `http://127.0.0.1:5000`. The API health endpoint is `http://127.0.0.1:5000/api/health`. The first startup creates or updates the local schema and creates an administrator only if `BOOTSTRAP_ADMIN_PASSWORD` is set.
 
 4. In a second terminal, install and start the Vue frontend.
 
@@ -89,7 +99,7 @@ Accept: application/json
 
 Session list filters: `school`, `date_from`, `date_to`. Schedule list filters: `school`, `status`. Staff school scope is enforced from the authenticated account, regardless of query or request data.
 
-Create and update routes accept JSON. Dates use `YYYY-MM-DD`. Session log creation requires `date`, `start_time`, `end_time`, `headcount`, and `engagement`; engagement must be from 0 to 100. Schedule creation requires `proposed_date`, `start_time`, and `end_time`; superadmins must also provide `school`.
+Create and update routes accept JSON. Dates use `YYYY-MM-DD`; times use 24-hour `HH:MM` and the end time must follow the start. Session log creation requires `date`, `start_time`, `end_time`, `headcount`, and `engagement`; engagement must be from 0 to 100. Schedule creation requires `proposed_date`, `start_time`, and `end_time`; superadmins must also provide `school`.
 
 Example login:
 
@@ -101,6 +111,21 @@ Content-Type: application/json
 ```
 
 API errors return `{"error":"..."}` with an appropriate HTTP status (400 validation, 401 authentication, 403 permission, 404 missing resource, 409 conflict).
+
+## Deployment notes
+
+- Keep `.env`, database files, and uploaded photos out of the public repository.
+- Configure stable, unique `SECRET_KEY` and `SECURITY_PASSWORD_SALT` values; changing either can invalidate active sessions or tokens.
+- Use HTTPS and set `COOKIE_SECURE=true` for deployed environments. Leave `FLASK_DEBUG=0` outside local development.
+- Set `DATABASE_URL` to a managed PostgreSQL database for a persistent multi-user deployment. SQLite is intended for local development.
+
+## Background jobs
+
+Celery and Redis are optional and are not enabled in this version. Current CSV exports are generated synchronously; a task queue can be added if export volume grows.
+
+## Public repository
+
+<https://github.com/anshverma1975/iisc-case-study>
 
 ## Project structure
 

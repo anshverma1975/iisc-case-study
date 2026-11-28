@@ -26,6 +26,8 @@ def register():
 
     if not username or not email or not name or not isinstance(password, str):
         return api_error("Username, email, name, and password are required.")
+    if not 3 <= len(username) <= 80 or len(email) > 120 or len(name) > 120:
+        return api_error("Username must be 3–80 characters; email and name must be at most 120 characters.")
     if len(password) < 10:
         return api_error("Password must be at least 10 characters long.")
     if role not in {"staff", "researcher"}:

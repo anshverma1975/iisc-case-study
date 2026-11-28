@@ -24,7 +24,7 @@ from werkzeug.utils import secure_filename
 from config import Config
 from models import db, Role, User, SessionLog, SessionPhoto, Schedule
 from api import api_bp
-from api.common import ensure_security_role
+from api.common import ensure_security_role, normalized_email
 
 migrate = Migrate()
 security = Security()
@@ -53,6 +53,13 @@ def create_app():
     app.jinja_env.globals["csrf_token"] = generate_csrf_token
 
     register_routes(app)
+
+    @app.after_request
+    def add_security_headers(response):
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        return response
 
     with app.app_context():
         db.create_all()
@@ -295,6 +302,9 @@ def register_routes(app):
             return redirect(url_for("dashboard"))
 
         if request.method == "POST":
+            if not check_csrf():
+                flash("Invalid or expired form submission. Please try again.", "danger")
+                return redirect(url_for("login"))
             username = request.form.get("username", "").strip()
             password = request.form.get("password", "")
 
@@ -309,15 +319,21 @@ def register_routes(app):
 
         return render_template("login.html")
 
-    @app.route("/logout")
+    @app.route("/logout", methods=["POST"])
     @login_required
     def logout():
+        if not check_csrf():
+            flash("Invalid or expired form submission. Please try again.", "danger")
+            return redirect(url_for("dashboard"))
         logout_user()
         return redirect(url_for("landing"))
 
     @app.route("/register/researcher", methods=["GET", "POST"])
     def register_researcher():
         if request.method == "POST":
+            if not check_csrf():
+                flash("Invalid or expired form submission. Please try again.", "danger")
+                return redirect(url_for("register_researcher"))
             error = validate_registration(request.form, staff=False)
             if error:
                 flash(error, "danger")
@@ -325,7 +341,7 @@ def register_routes(app):
 
             user = User(
                 username=request.form["username"].strip(),
-                email=request.form["email"].strip(),
+                email=normalized_email(request.form["email"].strip()),
                 name=request.form["name"].strip(),
                 role="researcher",
             )
@@ -341,6 +357,9 @@ def register_routes(app):
     @app.route("/register/staff", methods=["GET", "POST"])
     def register_staff():
         if request.method == "POST":
+            if not check_csrf():
+                flash("Invalid or expired form submission. Please try again.", "danger")
+                return redirect(url_for("register_staff"))
             error = validate_registration(request.form, staff=True)
             if error:
                 flash(error, "danger")
@@ -348,7 +367,7 @@ def register_routes(app):
 
             user = User(
                 username=request.form["username"].strip(),
-                email=request.form["email"].strip(),
+                email=normalized_email(request.form["email"].strip()),
                 name=request.form["name"].strip(),
                 role="staff",
                 school=request.form["school"],
@@ -1304,7 +1323,7 @@ def register_routes(app):
 
         user = User(
             username=request.form["username"].strip(),
-            email=request.form["email"].strip(),
+            email=normalized_email(request.form["email"].strip()),
             name=request.form["name"].strip(),
             role=role,
             school=request.form.get("school") if role == "staff" else None,
@@ -1394,6 +1413,11 @@ def validate_registration(form, staff):
 
     if not username or not email or not name or not password:
         return "All fields are required."
+    email = normalized_email(email)
+    if not email:
+        return "Please provide a valid email address."
+    if len(username) < 3 or len(username) > 80 or len(name) > 120 or len(email) > 120:
+        return "Username must be 3–80 characters; name and email must be at most 120 characters."
 
     if len(password) < 10:
         return "Password must be at least 10 characters long."
@@ -1416,4 +1440,4 @@ def validate_registration(form, staff):
 app = create_app()
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(debug=os.environ.get("FLASK_DEBUG", "0") == "1")

@@ -40,6 +40,8 @@ def create_user():
     school = str(data.get("school", "")).strip() or None
     if not username or not email or not name or not isinstance(password, str):
         return api_error("Username, email, name, and password are required.")
+    if not 3 <= len(username) <= 80 or len(email) > 120 or len(name) > 120:
+        return api_error("Username must be 3–80 characters; email and name must be at most 120 characters.")
     if len(password) < 10:
         return api_error("Password must be at least 10 characters long.")
     if role not in {"staff", "researcher"}:
@@ -84,14 +86,18 @@ def update_user(user_id):
             value = str(data[field]).strip()
             if field == "email":
                 value = normalized_email(value)
+            if field == "username" and not 3 <= len(value or "") <= 80:
+                return api_error("Username must be 3–80 characters.")
+            if field == "email" and (not value or len(value) > 120):
+                return api_error("Provide a valid email address of at most 120 characters.")
             duplicate = User.query.filter(getattr(User, field) == value, User.id != user.id).first()
             if not value or duplicate:
                 return api_error(f"That {field} is empty or already in use.", 409)
             setattr(user, field, value)
     if "name" in data:
         name = str(data["name"]).strip()
-        if not name:
-            return api_error("name cannot be empty.")
+        if not name or len(name) > 120:
+            return api_error("name is required and must be at most 120 characters.")
         user.name = name
     if "role" in data and new_role != user.role:
         user.roles.clear()

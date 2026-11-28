@@ -67,7 +67,12 @@
                             {% endif %}
                         </li>
                         <li><hr class="dropdown-divider"></li>
-                        <li><a class="dropdown-item" href="{{ url_for('logout') }}"> Logout </a></li>
+                        <li>
+                            <form method="POST" action="{{ url_for('logout') }}">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <button class="dropdown-item" type="submit">Logout</button>
+                            </form>
+                        </li>
                     </ul>
                 </div>
                 {% endif %}
@@ -111,7 +116,12 @@
                 {% endif %}
 
                 <hr class="border-secondary">
-                <li class="nav-item mt-2"><a class="nav-link text-danger" href="{{ url_for('logout') }}"><i class="bi bi-box-arrow-right me-2"></i> Logout </a></li>
+                <li class="nav-item mt-2">
+                    <form method="POST" action="{{ url_for('logout') }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button class="nav-link text-danger w-100 text-start border-0 bg-transparent" type="submit"><i class="bi bi-box-arrow-right me-2"></i> Logout</button>
+                    </form>
+                </li>
             </ul>
         </div>
     </div>

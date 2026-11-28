@@ -18,9 +18,14 @@ instance/
 
 # Environment variables
 .env
+.env.*
+!.env.example
 
 # IDE files
 .vscode/
 .idea/
+.pytest_cache/
+.coverage
+htmlcov/
 
 project_export.txt
